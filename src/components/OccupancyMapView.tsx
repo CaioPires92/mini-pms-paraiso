@@ -1,456 +1,376 @@
-import React, { useState, useMemo } from 'react';
-import {
-  ChevronLeft,
-  ChevronRight,
-  Calendar,
-  Bed,
-  LogIn,
-  LogOut,
-  Info,
-  ArrowRight,
-} from 'lucide-react';
+import React, { useState, useMemo, useRef, useLayoutEffect } from 'react';
+import { ChevronLeft, ChevronRight, ChevronDown, Calendar, LogIn, LogOut } from 'lucide-react';
 import { usePms } from '../context/PmsContext';
 import {
   getTodaySaoPaulo,
   generateDateRange,
   addDays,
-  formatDateShortBR,
   getWeekdayShortBR,
   getDayNumber,
   getMonthShortBR,
   calculateDailyCount,
   formatDateBR,
-  isToday,
   getDayOffset,
 } from '../lib/dateUtils';
-import { Reservation } from '../types';
+import { Accommodation } from '../types';
 import { formatCurrencyBRL } from '../lib/currencyUtils';
 
-type ViewPeriodDays = 7 | 15 | 30;
+type ViewPeriodDays = 7 | 15 | 30 | 60;
+
+// Largura mínima de cada dia: abaixo disso o mapa rola para o lado.
+const MIN_COL: Record<ViewPeriodDays, number> = { 7: 90, 15: 56, 30: 36, 60: 34 };
+const MAX_COL = 160;
+const ROW_H = 34; // altura de cada chalé (px)
+
+/** Mede a largura do elemento para as colunas ocuparem a tela inteira. */
+function useElementWidth<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const update = () => setWidth(el.clientWidth);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, width] as const;
+}
+
+/** Sábado ou domingo, para sombrear a coluna. */
+function isWeekend(dStr: string) {
+  const [y, m, d] = dStr.split('-').map(Number);
+  const wd = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return wd === 0 || wd === 6;
+}
 
 export const OccupancyMapView: React.FC = () => {
-  const {
-    accommodations,
-    reservations,
-    openReservationDetails,
-    openNewReservationModal,
-  } = usePms();
+  const { accommodations, reservations, openReservationDetails, openNewReservationModal } = usePms();
 
   const today = getTodaySaoPaulo();
-
-  // Current view period (default 7 days for maximum clarity and ease of use)
-  const [viewDays, setViewDays] = useState<ViewPeriodDays>(7);
-  // Start date of the view: starts yesterday so "today" is clearly visible in context
+  const [viewDays, setViewDays] = useState<ViewPeriodDays>(30);
+  // Começa ontem, para "hoje" aparecer com contexto
   const [startDate, setStartDate] = useState<string>(() => addDays(today, -1));
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
-  // Date range array
-  const dateRange = useMemo(() => {
-    return generateDateRange(startDate, viewDays);
-  }, [startDate, viewDays]);
+  const [gridRef, gridWidth] = useElementWidth<HTMLDivElement>();
 
-  // Column width based on view period (px) - generous touch targets for easy viewing
-  const colWidth = viewDays === 30 ? 76 : viewDays === 15 ? 100 : 130;
+  const dateRange = useMemo(() => generateDateRange(startDate, viewDays), [startDate, viewDays]);
 
-  // Navigation handlers
-  const handlePrev = () => {
-    const shift = viewDays === 30 ? -15 : viewDays === 15 ? -7 : -3;
-    setStartDate((prev) => addDays(prev, shift));
-  };
-
-  const handleNext = () => {
-    const shift = viewDays === 30 ? 15 : viewDays === 15 ? 7 : 3;
-    setStartDate((prev) => addDays(prev, shift));
-  };
-
-  const handleToday = () => {
-    setStartDate(addDays(today, -1));
-  };
-
-  const handleDateChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.value) {
-      setStartDate(e.target.value);
-    }
-  };
-
-  const getReservationsForAcc = (accId: string) => {
-    return reservations.filter(
-      (r) => r.accommodation_id === accId && r.status !== 'Cancelada'
-    );
-  };
-
-  const activeAccs = accommodations.filter((a) => a.ativo);
-  const totalUnits = activeAccs.length;
-
-  const getAvailableCountForDay = (dStr: string) => {
-    const occupiedCount = reservations.filter(
-      (r) =>
-        r.status !== 'Cancelada' &&
-        r.check_in <= dStr &&
-        r.check_out > dStr
-    ).length;
-    return Math.max(0, totalUnits - occupiedCount);
-  };
-
-  const isAccOccupiedToday = (accId: string) => {
-    return reservations.some(
-      (r) =>
-        r.accommodation_id === accId &&
-        r.status !== 'Cancelada' &&
-        r.check_in <= today &&
-        r.check_out > today
-    );
-  };
-
+  // Coluna do nome: estreita no celular
+  const labelW = gridWidth && gridWidth < 640 ? 112 : 176;
+  const fitted = gridWidth ? Math.floor((gridWidth - labelW) / viewDays) : MIN_COL[viewDays];
+  const colWidth = Math.min(MAX_COL, Math.max(MIN_COL[viewDays], fitted));
   const totalGridWidth = dateRange.length * colWidth;
+  const compact = colWidth < 52;
+
+  const shiftBy = viewDays >= 30 ? 15 : viewDays === 15 ? 7 : 3;
+  const handlePrev = () => setStartDate((prev) => addDays(prev, -shiftBy));
+  const handleNext = () => setStartDate((prev) => addDays(prev, shiftBy));
+  const handleToday = () => setStartDate(addDays(today, -1));
+
+  const activeAccs = useMemo(() => accommodations.filter((a) => a.ativo), [accommodations]);
+  const activeIds = useMemo(() => new Set(activeAccs.map((a) => a.id)), [activeAccs]);
+  const liveReservations = useMemo(
+    () => reservations.filter((r) => r.status !== 'Cancelada' && activeIds.has(r.accommodation_id)),
+    [reservations, activeIds]
+  );
+
+  // Grupos por tipo, na ordem em que os chalés já estão
+  const groups = useMemo(() => {
+    const out: { tipo: string; accs: Accommodation[] }[] = [];
+    for (const acc of activeAccs) {
+      const tipo = acc.tipo?.trim() || 'Outros';
+      const g = out.find((x) => x.tipo === tipo);
+      if (g) g.accs.push(acc);
+      else out.push({ tipo, accs: [acc] });
+    }
+    return out;
+  }, [activeAccs]);
+
+  // Chalés ocupados em cada noite visível
+  const occupiedByDay = useMemo(() => {
+    const map: Record<string, Set<string>> = {};
+    for (const d of dateRange) map[d] = new Set();
+    for (const r of liveReservations) {
+      for (const d of dateRange) {
+        if (r.check_in <= d && r.check_out > d) map[d].add(r.accommodation_id);
+      }
+    }
+    return map;
+  }, [dateRange, liveReservations]);
+
+  const totalUnits = activeAccs.length;
+  const freeOf = (d: string, accs: Accommodation[]) => accs.filter((a) => !occupiedByDay[d]?.has(a.id)).length;
+
+  const dayBg = (d: string) => (d === today ? 'bg-amber-50' : isWeekend(d) ? 'bg-stone-100/60' : '');
 
   return (
-    <div className="space-y-4">
-      {/* Top Controls Bar - Minimalist, large buttons easy for seniors to use */}
-      <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
-        {/* Navigation & Date Picker */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Previous / Today / Next */}
-          <div className="flex items-center rounded-full bg-white p-1 ring-1 ring-stone-200">
-            <button
-              onClick={handlePrev}
-              className="px-3 py-2 text-stone-700 hover:bg-stone-100 rounded-full transition font-semibold text-sm flex items-center gap-1 cursor-pointer active:scale-95"
-              title="Voltar período"
-            >
-              <ChevronLeft className="w-5 h-5 stroke-[3]" />
-              <span className="hidden sm:inline">Anterior</span>
-            </button>
-            <button
-              onClick={handleToday}
-              className="px-4 py-2 text-sm font-bold text-amber-300 bg-emerald-900 hover:bg-emerald-700 rounded-full transition cursor-pointer active:scale-95"
-            >
-              Hoje
-            </button>
-            <button
-              onClick={handleNext}
-              className="px-3 py-2 text-stone-700 hover:bg-stone-100 rounded-full transition font-semibold text-sm flex items-center gap-1 cursor-pointer active:scale-95"
-              title="Avançar período"
-            >
-              <span className="hidden sm:inline">Próximo</span>
-              <ChevronRight className="w-5 h-5 stroke-[3]" />
-            </button>
-          </div>
-
-          {/* Direct Date Input */}
-          <div className="flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm text-stone-800 ring-1 ring-stone-200">
-            <Calendar className="w-4 h-4 text-emerald-800 shrink-0" />
-            <span className="text-xs font-semibold text-stone-500 sm:text-sm">A partir de</span>
-            <input
-              type="date"
-              value={startDate}
-              onChange={handleDateChange}
-              className="bg-transparent border-none text-sm text-emerald-900 font-bold focus:outline-none cursor-pointer"
-            />
-          </div>
+    <div className="space-y-3">
+      {/* Barra de controles compacta */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center rounded-full bg-white p-0.5 ring-1 ring-stone-200">
+          <button
+            onClick={handlePrev}
+            className="rounded-full p-1.5 text-stone-700 transition hover:bg-stone-100"
+            title="Voltar período"
+            aria-label="Voltar período"
+          >
+            <ChevronLeft className="h-4 w-4 stroke-[3]" />
+          </button>
+          <button
+            onClick={handleToday}
+            className="rounded-full bg-emerald-900 px-3 py-1 text-xs font-bold text-amber-300 transition hover:bg-emerald-700"
+          >
+            Hoje
+          </button>
+          <button
+            onClick={handleNext}
+            className="rounded-full p-1.5 text-stone-700 transition hover:bg-stone-100"
+            title="Avançar período"
+            aria-label="Avançar período"
+          >
+            <ChevronRight className="h-4 w-4 stroke-[3]" />
+          </button>
         </div>
 
-        {/* View Range Tabs: 7, 15, 30 days */}
-        <div className="flex items-center justify-between md:justify-end gap-3">
-          <div className="flex items-center rounded-full bg-white p-1 ring-1 ring-stone-200 w-full sm:w-auto justify-around">
-            {([7, 15, 30] as ViewPeriodDays[]).map((days) => (
-              <button
-                key={days}
-                onClick={() => setViewDays(days)}
-                className={`px-4 py-2 text-xs sm:text-sm font-bold rounded-full transition cursor-pointer ${
-                  viewDays === days
-                    ? 'bg-emerald-900 text-amber-300'
-                    : 'text-stone-600 hover:text-emerald-900'
-                }`}
+        <label className="flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-xs ring-1 ring-stone-200">
+          <Calendar className="h-3.5 w-3.5 shrink-0 text-emerald-800" />
+          <span className="font-semibold text-stone-500">A partir de</span>
+          <input
+            type="date"
+            value={startDate}
+            onChange={(e) => e.target.value && setStartDate(e.target.value)}
+            className="cursor-pointer border-none bg-transparent text-xs font-bold text-emerald-900 focus:outline-none"
+          />
+        </label>
+
+        <div className="flex items-center rounded-full bg-white p-0.5 ring-1 ring-stone-200">
+          {([7, 15, 30, 60] as ViewPeriodDays[]).map((days) => (
+            <button
+              key={days}
+              onClick={() => setViewDays(days)}
+              className={`rounded-full px-2.5 py-1 text-xs font-bold transition ${
+                viewDays === days ? 'bg-emerald-900 text-amber-300' : 'text-stone-600 hover:text-emerald-900'
+              }`}
+            >
+              {days} dias
+            </button>
+          ))}
+        </div>
+
+        <div className="ml-auto hidden items-center gap-3 text-[11px] font-semibold text-stone-600 md:flex">
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm bg-emerald-800" /> Hospedado
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm bg-amber-300 ring-1 ring-amber-500" /> Chega hoje
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm bg-indigo-500" /> Sai hoje
+          </span>
+        </div>
+      </div>
+
+      {/* Mapa */}
+      <div className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-[0_4px_16px_rgba(12,34,16,0.05)]">
+        <div ref={gridRef} className="relative overflow-x-auto">
+          <div className="flex min-w-max flex-col">
+            {/* Cabeçalho dos dias */}
+            <div className="flex select-none border-b border-stone-200 bg-stone-50">
+              <div
+                style={{ width: labelW }}
+                className="sticky left-0 z-30 flex shrink-0 items-end border-r border-stone-200 bg-stone-50 px-3 pb-1.5"
               >
-                {days} dias
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Explanatory Legend & Quadriculado Helper */}
-      <div className="px-1 text-xs text-stone-600 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center flex-wrap gap-x-5 gap-y-2 font-semibold">
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 rounded-full bg-emerald-800" />
-            <span>Reserva</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 rounded-full bg-amber-300 ring-1 ring-amber-500" />
-            <span>Chega hoje (Check-in)</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 rounded-full bg-indigo-500" />
-            <span>Sai hoje (Check-out)</span>
-          </div>
-          <div className="flex items-center gap-1.5 text-stone-600 font-semibold hidden md:flex">
-            <span className="w-2.5 h-2.5 rounded-full border border-dashed border-stone-400 bg-stone-100 inline-block" />
-            <span>Linha pontilhada: saída 12h · entrada 14h</span>
-          </div>
-        </div>
-
-        <div className="text-xs text-stone-500 font-bold block sm:hidden">
-          Arraste para o lado para ver mais dias
-        </div>
-      </div>
-
-      {/* Quadriculado Hospedin-Style Calendar Container */}
-      <div className="bg-white rounded-[24px] border border-stone-200 shadow-[0_8px_30px_rgba(12,34,16,0.06)] overflow-hidden">
-        <div className="overflow-x-auto relative scrollbar-thin">
-          <div className="flex flex-col min-w-max">
-            {/* Header Row: Sticky Corner + Day Headers */}
-            <div className="flex border-b border-stone-200 bg-stone-50 select-none">
-              {/* Sticky Corner Header */}
-              <div className="w-[110px] sm:w-[170px] md:w-[210px] shrink-0 p-3 sm:p-4 sticky left-0 z-30 bg-stone-50 border-r border-stone-200 flex items-center justify-between shadow-[3px_0_6px_rgba(12,34,16,0.05)]">
-                <div>
-                  <span className="font-display text-sm sm:text-base font-extrabold text-emerald-900 block">
-                    Chalé
-                  </span>
-                  <span className="text-[11px] text-stone-500 font-medium">
-                    {activeAccs.length} ativos
-                  </span>
-                </div>
-                <Bed className="w-5 h-5 text-stone-500 hidden sm:block" />
+                <span className="text-xs font-bold text-emerald-900">
+                  {totalUnits} chalés
+                </span>
               </div>
-
-              {/* Day Headers (With Quadriculado 12h/14h Indicator) */}
-              <div className="flex shrink-0" style={{ width: `${totalGridWidth}px` }}>
-                {dateRange.map((dStr) => {
-                  const dayIsToday = isToday(dStr);
-                  const dayNum = getDayNumber(dStr);
-                  const month = getMonthShortBR(dStr);
-                  const weekday = getWeekdayShortBR(dStr);
-                  const freeCount = getAvailableCountForDay(dStr);
-
+              <div className="flex shrink-0" style={{ width: totalGridWidth }}>
+                {dateRange.map((d) => {
+                  const isT = d === today;
+                  const occ = occupiedByDay[d]?.size ?? 0;
+                  const pct = totalUnits ? Math.round((occ / totalUnits) * 100) : 0;
                   return (
                     <div
-                      key={dStr}
-                      style={{ width: `${colWidth}px` }}
-                      className={`shrink-0 py-2 sm:py-3 px-1 text-center border-r border-stone-200 flex flex-col justify-between transition-colors ${
-                        dayIsToday ? 'bg-emerald-900' : 'bg-stone-50'
+                      key={d}
+                      style={{ width: colWidth }}
+                      title={`${formatDateBR(d)}: ${occ} de ${totalUnits} ocupados, ${totalUnits - occ} livres`}
+                      className={`flex shrink-0 flex-col items-center border-r border-stone-200 px-0.5 py-1 leading-none ${
+                        isT ? 'bg-emerald-900 text-amber-300' : isWeekend(d) ? 'bg-stone-100' : ''
                       }`}
                     >
-                      {/* Top Date Title */}
-                      <div>
-                        <div className="flex items-baseline justify-center gap-1">
-                          <span
-                            className={`font-serif text-3xl tabular-nums leading-none ${
-                              dayIsToday ? 'text-amber-300' : 'text-emerald-900'
-                            }`}
-                          >
-                            {dayNum}
-                          </span>
-                          <span className="text-[10px] sm:text-[11px] font-bold text-stone-500 uppercase">
-                            {month}
-                          </span>
-                        </div>
-                        <div
-                          className={`text-[10px] sm:text-[11px] font-bold uppercase tracking-wider mt-1 ${
-                            dayIsToday ? 'text-stone-100' : 'text-stone-500'
-                          }`}
-                        >
-                          {weekday} {dayIsToday && '• HOJE'}
-                        </div>
-                      </div>
-
-                      {/* Quadriculado Half-Day Guide (12h Saída | 14h Entrada) */}
-                      <div className="mt-2 pt-1 border-t border-current/10 grid grid-cols-2 text-[9px] sm:text-[10px] font-medium text-stone-500">
-                        <div className="border-r border-dashed border-stone-300/70 pr-0.5">
-                          12h <span className="hidden sm:inline">Sai</span>
-                        </div>
-                        <div className="pl-0.5">
-                          14h <span className="hidden sm:inline">Entra</span>
-                        </div>
-                      </div>
-
-                      {/* Available Count Badge */}
-                      <div className="mt-1">
-                        <span className="text-[10px] sm:text-[11px] px-2 py-0.5 bg-emerald-100 rounded-full font-bold text-emerald-700 tabular-nums">
-                          {freeCount} {freeCount === 1 ? 'livre' : 'livres'}
+                      <span className={`text-[9px] font-bold uppercase ${isT ? 'text-stone-100' : 'text-stone-500'}`}>
+                        {getWeekdayShortBR(d).slice(0, 3)}
+                      </span>
+                      <span className={`mt-0.5 text-sm font-extrabold tabular-nums ${isT ? '' : 'text-emerald-900'}`}>
+                        {getDayNumber(d)}
+                      </span>
+                      {!compact && (
+                        <span className={`text-[9px] font-bold ${isT ? 'text-stone-100' : 'text-stone-500'}`}>
+                          {getMonthShortBR(d)}
                         </span>
-                      </div>
+                      )}
+                      <span
+                        className={`mt-1 rounded px-1 py-px text-[9px] font-bold tabular-nums ${
+                          isT
+                            ? 'bg-amber-300 text-emerald-900'
+                            : pct >= 100
+                            ? 'bg-rose-100 text-rose-700'
+                            : pct >= 70
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-emerald-100 text-emerald-700'
+                        }`}
+                      >
+                        {pct}%
+                      </span>
                     </div>
                   );
                 })}
               </div>
             </div>
 
-            {/* Accommodation Rows */}
-            {accommodations
-              .filter((a) => a.ativo)
-              .map((acc, accIndex) => {
-                const occupiedToday = isAccOccupiedToday(acc.id);
-                const accReservations = getReservationsForAcc(acc.id);
-
-                return (
-                  <div
-                    key={acc.id}
-                    className={`flex border-b border-stone-200 last:border-b-0 relative transition-colors bg-white group`}
-                  >
-                    {/* Sticky Accommodation Label */}
-                    <div className="w-[110px] sm:w-[170px] md:w-[210px] shrink-0 p-2.5 sm:p-4 sticky left-0 z-20 bg-white border-r border-stone-200 shadow-[3px_0_6px_rgba(12,34,16,0.05)] flex flex-col justify-center">
-                      <div className="font-display font-extrabold text-xs sm:text-base text-emerald-900 leading-snug line-clamp-2">
-                        {acc.nome}
-                      </div>
-                      <div className="text-[10px] sm:text-xs text-stone-500 truncate mt-0.5">
-                        {acc.tipo}
-                      </div>
-                      <div className="mt-1 flex items-center gap-1.5">
-                        <span
-                          className={`inline-block w-2.5 h-2.5 rounded-full ${
-                            occupiedToday ? 'bg-amber-300 ring-2 ring-amber-200' : 'bg-emerald-400'
-                          }`}
-                        />
-                        <span className="text-[10px] sm:text-xs font-semibold text-stone-600 truncate">
-                          {occupiedToday ? 'Ocupado' : 'Livre hoje'}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Timeline Container for this Row (Quadriculado with 12h/14h split) */}
-                    <div
-                      className="relative flex h-20 sm:h-22 shrink-0"
-                      style={{ width: `${totalGridWidth}px` }}
+            {groups.map((group) => {
+              const isCollapsed = !!collapsed[group.tipo];
+              return (
+                <React.Fragment key={group.tipo}>
+                  {/* Linha do tipo: vagas por noite */}
+                  <div className="flex border-b border-stone-200 bg-stone-100">
+                    <button
+                      type="button"
+                      onClick={() => setCollapsed((c) => ({ ...c, [group.tipo]: !c[group.tipo] }))}
+                      style={{ width: labelW }}
+                      className="sticky left-0 z-20 flex shrink-0 items-center justify-between gap-1 border-r border-stone-200 bg-stone-100 px-3 py-1.5 text-left"
+                      aria-expanded={!isCollapsed}
                     >
-                      {/* Grid Background: Day Cells with Center Dashed Divider */}
-                      {dateRange.map((dStr) => {
-                        const dayIsToday = isToday(dStr);
-
+                      <span title={group.tipo} className="line-clamp-2 text-[11px] font-extrabold leading-tight text-emerald-900">
+                        {group.tipo}
+                      </span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 shrink-0 text-stone-500 transition-transform ${isCollapsed ? '-rotate-90' : ''}`}
+                      />
+                    </button>
+                    <div className="flex shrink-0" style={{ width: totalGridWidth }}>
+                      {dateRange.map((d) => {
+                        const free = freeOf(d, group.accs);
                         return (
                           <div
-                            key={dStr}
-                            style={{ width: `${colWidth}px` }}
-                            className={`shrink-0 border-r border-stone-200 h-full relative cursor-pointer group/cell transition-colors ${
-                              dayIsToday ? 'bg-amber-50' : 'hover:bg-emerald-50/60'
+                            key={d}
+                            style={{ width: colWidth }}
+                            title={`${group.tipo}, ${formatDateBR(d)}: ${free} de ${group.accs.length} livres`}
+                            className={`grid shrink-0 place-items-center border-r border-stone-200 py-1 ${
+                              d === today ? 'bg-amber-100/70' : ''
                             }`}
-                            onClick={() =>
-                              openNewReservationModal({
-                                accommodation_id: acc.id,
-                                check_in: dStr,
-                                check_out: addDays(dStr, 1),
-                              })
-                            }
-                            title={`Clique para reservar ${acc.nome} a partir de ${formatDateBR(dStr)}`}
                           >
-                            {/* Quadriculado Center Dotted Turnover Line (12h saída / 14h entrada) */}
-                            <div className="absolute top-0 bottom-0 left-1/2 border-r border-dashed border-stone-200 pointer-events-none" />
-
-                            {/* Left Half: Morning check-out area (subtle hover hint) */}
-                            <div
-                              className="absolute top-0 bottom-0 left-0 right-1/2 opacity-0 group-hover/cell:opacity-100 flex items-center justify-center pointer-events-none"
-                              title="Manhã (Check-out até 12h)"
+                            <span
+                              className={`min-w-[18px] rounded border px-1 text-center text-[10px] font-bold tabular-nums leading-4 ${
+                                free === 0
+                                  ? 'border-rose-300 bg-rose-50 text-rose-600'
+                                  : 'border-emerald-300 bg-white text-emerald-700'
+                              }`}
                             >
-                              <span className="text-[9px] font-bold text-stone-500">12h</span>
-                            </div>
-
-                            {/* Right Half: Afternoon check-in area */}
-                            <div
-                              className="absolute top-0 bottom-0 left-1/2 right-0 opacity-0 group-hover/cell:opacity-100 flex items-center justify-center pointer-events-none"
-                              title="Tarde (Check-in a partir das 14h)"
-                            >
-                              <span className="text-[9px] font-bold text-emerald-800">14h+</span>
-                            </div>
-                          </div>
-                        );
-                      })}
-
-                      {/* Continuous Gantt Reservation Blocks (Hospedin style: starts at 14h, ends at 12h) */}
-                      {accReservations.map((res) => {
-                        const rangeStart = dateRange[0];
-                        const totalCols = dateRange.length;
-
-                        // Fractional day offsets (check-in at 14h is +0.5 of start day; check-out at 12h is +0.5 of end day)
-                        const inOffset = getDayOffset(res.check_in, rangeStart);
-                        const outOffset = getDayOffset(res.check_out, rangeStart);
-
-                        // If check-in is before the visible range, start flush at left edge (0)
-                        // If within visible range, start at middle of check-in day (+0.5)
-                        const rawStartUnit = inOffset < 0 ? 0 : inOffset + 0.5;
-
-                        // If check-out is after the visible range, extend flush to right edge (totalCols)
-                        // If within visible range, end at middle of check-out day (+0.5)
-                        const rawEndUnit = outOffset > totalCols ? totalCols : outOffset + 0.5;
-
-                        // Skip if completely out of view
-                        if (rawEndUnit <= 0 || rawStartUnit >= totalCols) {
-                          return null;
-                        }
-
-                        const visibleStart = Math.max(0, rawStartUnit);
-                        const visibleEnd = Math.min(totalCols, rawEndUnit);
-
-                        if (visibleEnd <= visibleStart) return null;
-
-                        // Pixel calculation with clean 2px gap at turnover boundary
-                        const leftPx = visibleStart * colWidth + 2;
-                        const widthPx = (visibleEnd - visibleStart) * colWidth - 4;
-
-                        const checkInIsToday = res.check_in === today;
-                        const checkOutIsToday = res.check_out === today;
-
-                        let blockTheme = 'bg-emerald-800 hover:bg-emerald-700 text-stone-50 border-emerald-900/40';
-                        if (checkInIsToday) {
-                          blockTheme = 'bg-amber-300 hover:bg-amber-200 text-emerald-900 border-amber-500/60';
-                        } else if (checkOutIsToday) {
-                          blockTheme = 'bg-indigo-500 hover:bg-indigo-600 text-white border-indigo-700/40';
-                        }
-
-                        const dailyNights = calculateDailyCount(res.check_in, res.check_out);
-
-                        return (
-                          <div
-                            key={res.id}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openReservationDetails(res);
-                            }}
-                            style={{
-                              left: `${leftPx}px`,
-                              width: `${Math.max(widthPx, 32)}px`,
-                            }}
-                            className={`absolute top-2.5 bottom-2.5 rounded-xl px-2.5 sm:px-3 flex flex-col justify-center text-xs cursor-pointer shadow-[0_4px_12px_rgba(12,34,16,0.18)] border transition-all z-10 select-none overflow-hidden active:scale-98 ${blockTheme}`}
-                            title={`${res.guest_name}\nEntrada: ${formatDateBR(res.check_in)} às 14h\nSaída: ${formatDateBR(res.check_out)} às 12h\nDiárias: ${dailyNights}\nValor: ${formatCurrencyBRL(res.total_value)}`}
-                          >
-                            {/* Guest Name & Stay Count */}
-                            <div className="flex items-center justify-between gap-1.5 min-w-0">
-                              <div className="flex items-center gap-1.5 truncate">
-                                {checkInIsToday ? (
-                                  <LogIn className="w-4 h-4 text-emerald-800 shrink-0" />
-                                ) : checkOutIsToday ? (
-                                  <LogOut className="w-4 h-4 text-indigo-100 shrink-0" />
-                                ) : (
-                                  <Bed className="w-4 h-4 text-amber-300 shrink-0" />
-                                )}
-                                <span className="font-display font-bold truncate text-xs sm:text-sm leading-tight">
-                                  {res.guest_name}
-                                </span>
-                              </div>
-
-                              {widthPx > 70 && (
-                                <span className="text-[10px] sm:text-xs font-bold shrink-0 bg-black/20 px-1.5 py-0.5 rounded-full tabular-nums">
-                                  {dailyNights}d
-                                </span>
-                              )}
-                            </div>
-
-                            {/* Dates subtitle */}
-                            {widthPx > 80 && (
-                              <div className="text-[10px] sm:text-[11px] opacity-95 truncate mt-0.5 font-bold flex items-center gap-1">
-                                <span>{formatDateShortBR(res.check_in)}</span>
-                                <ArrowRight className="w-3 h-3 shrink-0" />
-                                <span>{formatDateShortBR(res.check_out)}</span>
-                              </div>
-                            )}
+                              {free}
+                            </span>
                           </div>
                         );
                       })}
                     </div>
                   </div>
-                );
-              })}
+
+                  {!isCollapsed &&
+                    group.accs.map((acc) => {
+                      const accRes = liveReservations.filter((r) => r.accommodation_id === acc.id);
+                      const occupiedToday = accRes.some((r) => r.check_in <= today && r.check_out > today);
+                      return (
+                        <div key={acc.id} className="flex border-b border-stone-200 last:border-b-0">
+                          <div
+                            style={{ width: labelW, height: ROW_H }}
+                            className="sticky left-0 z-20 flex shrink-0 items-center gap-2 border-r border-stone-200 bg-white px-3"
+                            title={occupiedToday ? 'Ocupado hoje' : 'Livre hoje'}
+                          >
+                            <span
+                              className={`h-2 w-2 shrink-0 rounded-full ${occupiedToday ? 'bg-amber-400' : 'bg-emerald-400'}`}
+                            />
+                            <span className="line-clamp-2 text-[11px] font-semibold leading-tight text-stone-800 sm:text-xs">{acc.nome}</span>
+                          </div>
+
+                          <div className="relative flex shrink-0" style={{ width: totalGridWidth, height: ROW_H }}>
+                            {dateRange.map((d) => (
+                              <button
+                                type="button"
+                                key={d}
+                                style={{ width: colWidth }}
+                                className={`h-full shrink-0 border-r border-stone-200/70 transition-colors hover:bg-emerald-50 ${dayBg(d)}`}
+                                onClick={() =>
+                                  openNewReservationModal({
+                                    accommodation_id: acc.id,
+                                    check_in: d,
+                                    check_out: addDays(d, 1),
+                                  })
+                                }
+                                title={`Reservar ${acc.nome} a partir de ${formatDateBR(d)}`}
+                                aria-label={`Reservar ${acc.nome} a partir de ${formatDateBR(d)}`}
+                              />
+                            ))}
+
+                            {/* Reservas: entram às 14h (meio do dia) e saem às 12h (meio do dia) */}
+                            {accRes.map((res) => {
+                              const totalCols = dateRange.length;
+                              const inOffset = getDayOffset(res.check_in, dateRange[0]);
+                              const outOffset = getDayOffset(res.check_out, dateRange[0]);
+                              const startU = inOffset < 0 ? 0 : inOffset + 0.5;
+                              const endU = outOffset >= totalCols ? totalCols : outOffset + 0.5;
+                              if (endU <= 0 || startU >= totalCols || endU <= startU) return null;
+
+                              const leftPx = startU * colWidth + 1;
+                              const widthPx = Math.max((endU - startU) * colWidth - 2, 14);
+                              const inToday = res.check_in === today;
+                              const outToday = res.check_out === today;
+                              const theme = inToday
+                                ? 'bg-amber-300 text-emerald-900 hover:bg-amber-200'
+                                : outToday
+                                ? 'bg-indigo-500 text-white hover:bg-indigo-600'
+                                : 'bg-emerald-800 text-stone-50 hover:bg-emerald-700';
+                              const nights = calculateDailyCount(res.check_in, res.check_out);
+
+                              return (
+                                <button
+                                  type="button"
+                                  key={res.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openReservationDetails(res);
+                                  }}
+                                  style={{ left: leftPx, width: widthPx, top: 4, bottom: 4 }}
+                                  className={`absolute z-10 flex items-center gap-1 overflow-hidden rounded-md px-1.5 text-left text-[11px] font-semibold leading-none shadow-sm transition-colors ${theme} ${
+                                    inOffset < 0 ? 'rounded-l-none' : ''
+                                  } ${outOffset >= totalCols ? 'rounded-r-none' : ''}`}
+                                  title={`${res.guest_name}\nEntrada: ${formatDateBR(res.check_in)} às 14h\nSaída: ${formatDateBR(res.check_out)} às 12h\nDiárias: ${nights}\nValor: ${formatCurrencyBRL(res.total_value)}`}
+                                >
+                                  {inToday && widthPx > 40 && <LogIn className="h-3 w-3 shrink-0" />}
+                                  {outToday && widthPx > 40 && <LogOut className="h-3 w-3 shrink-0" />}
+                                  <span className="truncate">{res.guest_name}</span>
+                                  {widthPx > 110 && (
+                                    <span className="ml-auto shrink-0 rounded bg-black/15 px-1 py-0.5 text-[9px] tabular-nums">
+                                      {nights}d
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                </React.Fragment>
+              );
+            })}
           </div>
         </div>
       </div>
+
+      <p className="text-[11px] text-stone-500 sm:hidden">Arraste para o lado para ver mais dias.</p>
     </div>
   );
 };

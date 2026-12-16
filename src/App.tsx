@@ -19,12 +19,12 @@ const MainContent: React.FC = () => {
   if (loadError) return <div className="min-h-screen grid place-items-center bg-stone-50 p-5"><div className="max-w-md rounded-2xl border border-rose-200 bg-white p-6 text-center"><h1 className="font-bold text-rose-900">Não foi possível abrir a pousada</h1><p className="mt-2 text-sm text-stone-600">{loadError}</p><button className="mt-5 rounded-xl bg-emerald-700 px-4 py-2 text-sm font-bold text-white" onClick={() => window.location.reload()}>Tentar novamente</button></div></div>;
 
   return (
-    <div className="min-h-screen flex flex-col bg-stone-50 font-sans text-stone-900 pb-28 lg:pb-10 overflow-x-hidden">
+    <div className="min-h-screen flex flex-col bg-stone-50 font-sans text-stone-900 pb-28 lg:pb-10 lg:pl-[84px] overflow-x-hidden">
       <Navbar />
 
       {/* Floating Toast Notification */}
       {toast && (
-        <div className="fixed top-20 right-4 z-50 animate-fadeIn">
+        <div className="fixed top-20 lg:top-4 right-4 z-50 animate-fadeIn">
           <div
             className={`px-4 py-3 rounded-xl shadow-lg border flex items-center gap-2 text-xs font-semibold ${
               toast.type === 'error'
@@ -47,7 +47,7 @@ const MainContent: React.FC = () => {
       )}
 
       {/* View Content */}
-      <main className="max-w-7xl mx-auto w-full px-4 sm:px-6 pt-5 sm:pt-6 flex-1">
+      <main className={`${activeTab === 'mapa' ? 'max-w-none' : 'max-w-7xl'} mx-auto w-full px-3 sm:px-5 pt-4 sm:pt-5 flex-1`}>
         {activeTab === 'mapa' && <OccupancyMapView />}
         {activeTab === 'reservas' && <ReservationsListView />}
         {activeTab === 'acomodacoes' && <AccommodationsView />}
