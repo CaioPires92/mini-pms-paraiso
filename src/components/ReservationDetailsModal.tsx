@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   X,
   Calendar,
@@ -11,7 +10,6 @@ import {
   DollarSign,
   Edit3,
   Ban,
-  Trash2,
   Printer,
   MessageCircle,
   Store,
@@ -30,11 +28,9 @@ export const ReservationDetailsModal: React.FC = () => {
     accommodations,
     openEditReservationModal,
     cancelReservation,
-    deleteReservation,
     settings,
   } = usePms();
 
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
 
   if (!selectedReservationDetails) return null;
@@ -63,12 +59,6 @@ export const ReservationDetailsModal: React.FC = () => {
   const handleCancel = () => {
     cancelReservation(res.id);
     setConfirmCancel(false);
-  };
-
-  const handleDelete = () => {
-    deleteReservation(res.id);
-    setConfirmDelete(false);
-    closeReservationDetails();
   };
 
   const handlePrint = () => {
@@ -264,12 +254,13 @@ export const ReservationDetailsModal: React.FC = () => {
             </div>
           )}
 
-          {/* Confirmações de Cancelar / Excluir */}
+          {/* Confirmação de cancelamento (reserva não se exclui: cancela e fica no histórico) */}
           {confirmCancel && (
             <div className="p-4 bg-amber-50 border-2 border-amber-300 rounded-2xl text-amber-950 text-sm">
               <p className="font-bold text-base">Deseja realmente cancelar esta reserva?</p>
               <p className="mt-1 text-amber-900">
-                O chalé ficará livre para novas reservas no período.
+                O chalé fica livre para novas reservas no período. A reserva continua no sistema
+                como Cancelada, para consulta.
               </p>
               <div className="mt-3 flex items-center justify-end gap-3">
                 <button
@@ -308,10 +299,7 @@ export const ReservationDetailsModal: React.FC = () => {
             {res.status !== 'Cancelada' && (
               <button
                 type="button"
-                onClick={() => {
-                  setConfirmCancel(true);
-                  setConfirmDelete(false);
-                }}
+                onClick={() => setConfirmCancel(true)}
                 className="px-2.5 sm:px-3.5 py-2 text-xs sm:text-sm font-bold text-rose-700 hover:bg-rose-50 bg-white border-2 border-rose-300 rounded-xl transition flex items-center gap-1.5 cursor-pointer shrink-0"
                 title="Cancelar reserva"
               >
@@ -320,18 +308,6 @@ export const ReservationDetailsModal: React.FC = () => {
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => {
-                setConfirmDelete(true);
-                setConfirmCancel(false);
-              }}
-              className="px-2.5 sm:px-3.5 py-2 text-xs sm:text-sm font-bold text-stone-600 hover:text-red-700 hover:bg-red-50 bg-white border-2 border-stone-300 rounded-xl transition flex items-center gap-1.5 cursor-pointer shrink-0"
-              title="Excluir reserva do sistema"
-            >
-              <Trash2 className="w-4 h-4 text-stone-500 shrink-0" />
-              <span>Excluir</span>
-            </button>
           </div>
 
           <button
@@ -346,44 +322,6 @@ export const ReservationDetailsModal: React.FC = () => {
         </div>
       </div>
 
-      {confirmDelete
-        ? createPortal(
-            <div
-              className="fixed inset-0 z-[100] grid place-items-center bg-stone-950/65 p-4 backdrop-blur-sm print:hidden"
-              role="alertdialog"
-              aria-modal="true"
-              aria-labelledby="delete-reservation-title"
-              aria-describedby="delete-reservation-description"
-            >
-              <div className="w-full max-w-md rounded-3xl border-2 border-red-300 bg-red-50 p-5 text-red-950 shadow-2xl sm:p-6">
-                <p id="delete-reservation-title" className="text-lg font-extrabold">
-                  Tem certeza que deseja excluir esta reserva?
-                </p>
-                <p id="delete-reservation-description" className="mt-1.5 text-sm text-red-900">
-                  Esta ação apagará a reserva permanentemente.
-                </p>
-                <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end sm:gap-3">
-                  <button
-                    type="button"
-                    autoFocus
-                    onClick={() => setConfirmDelete(false)}
-                    className="rounded-xl border border-stone-300 bg-white px-4 py-2.5 font-bold text-stone-700 transition hover:bg-stone-50 cursor-pointer"
-                  >
-                    Voltar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDelete}
-                    className="rounded-xl bg-red-600 px-4 py-2.5 font-bold text-white transition hover:bg-red-700 cursor-pointer"
-                  >
-                    Sim, Excluir Definitivamente
-                  </button>
-                </div>
-              </div>
-            </div>,
-            document.body,
-          )
-        : null}
     </div>
   );
 };
